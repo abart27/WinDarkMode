@@ -23,24 +23,24 @@ Based on [win32-darkmode](https://github.com/ysc3839/win32-darkmode) with variou
 <details>
 <summary>Control Support</summary>
 
-| Control | Control |
-| --- | --- |
-| ⬜ Animation | ✅ Property Sheet |
-| ✅ Button | ⬜ Rebar |
-| ✅ ComboBox | ⬜ Rich Edit |
-| ✅ ComboBoxEx | ✅ Scroll Bar |
-| ⬜ Date and Time Picker | ✅ Static Control |
-| ✅ Edit | ✅ Status Bar |
-| ⬜ Flat Scroll Bar | ⬜ SysLink |
-| ✅ Header Control | ✅ Tab |
-| ⬜ Hot Key | ⬜ Task Dialog |
-| ⬜ Image List | ⬜ Toolbar |
-| ⬜ IP Address Control | ✅ Tooltip |
-| ✅ List Box | ✅ Trackbar |
-| ✅ List View | ✅ Tree View |
-| ⬜ Month Calendar | ✅ Up-Down Control |
-| ⬜ Pager | ✅ Menu Bar |
-| ✅ Progress Bar | ✅ Menu Item |
+| Control                 | Control                   |
+| ----------------------- | ------------------------- |
+| ⬜ Animation            | ✅ Property Sheet         |
+| ✅ Button               | ⬜ Rebar                  |
+| ✅ ComboBox             | ⬜ Rich Edit              |
+| ✅ ComboBoxEx           | ✅ Scroll Bar             |
+| ⬜ Date and Time Picker | ✅ Static Control         |
+| ✅ Edit                 | ✅ Status Bar             |
+| ⬜ Flat Scroll Bar      | ⬜ SysLink                |
+| ✅ Header Control       | ✅ Tab                    |
+| ⬜ Hot Key              | ✅ Task Dialog (wrappers) |
+| ⬜ Image List           | ⬜ Toolbar                |
+| ⬜ IP Address Control   | ✅ Tooltip                |
+| ✅ List Box             | ✅ Trackbar               |
+| ✅ List View            | ✅ Tree View              |
+| ⬜ Month Calendar       | ✅ Up-Down Control        |
+| ⬜ Pager                | ✅ Menu Bar               |
+| ✅ Progress Bar         | ✅ Menu Item              |
 
 </details>
 
@@ -89,3 +89,11 @@ It also supports auto-attaching to `MessageBox`es, which is enabled by default a
 ```cpp
 WinDarkMode::init({.affect_messageboxes = false});
 ```
+
+### Task dialogs
+
+Replace `TaskDialog` with `WinDarkMode::task_dialog` or `TaskDialogIndirect` with
+`WinDarkMode::task_dialog_indirect`.
+
+Note that page navigation (`TDM_NAVIGATE_PAGE`, `TDN_NAVIGATED`, and
+`TDF_NO_SET_FOREGROUND`) is not implemented and text is not translated.

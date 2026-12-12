@@ -20,11 +20,12 @@ function(copy_mingw_runtime target)
     get_filename_component(_compiler_name "${CMAKE_CXX_COMPILER}" NAME)
     string(REGEX REPLACE "-g\\+\\+.*$" "" _mingw_prefix "${_compiler_name}")
     set(_mingw_bindir "/usr/${_mingw_prefix}/bin")
+    file(GLOB _gcc_runtime "${_mingw_bindir}/libgcc_s_*-1.dll")
 
     add_custom_command(
         TARGET "${target}" POST_BUILD
         COMMAND "${CMAKE_COMMAND}" -E copy_if_different
-        "${_mingw_bindir}/libgcc_s_seh-1.dll"
+        ${_gcc_runtime}
         "${_mingw_bindir}/libstdc++-6.dll"
         "${_mingw_bindir}/libwinpthread-1.dll"
         "$<TARGET_FILE_DIR:${target}>"

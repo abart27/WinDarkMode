@@ -158,14 +158,11 @@ static HRESULT CALLBACK task_dialog_callback(HWND hwnd, UINT notification, WPARA
 
 static void show_task_dialog(HWND hwnd)
 {
-    const TASKDIALOG_BUTTON buttons[] = {
-        {1001, L"Lorem ipsum dolor sit amet.\nConsectetur adipiscing elit."},
+    const TASKDIALOG_BUTTON buttons[] = {{1001, L"Lorem ipsum dolor sit amet.\nConsectetur adipiscing elit."},
         {1002, L"Lorem ipsum dolor sit amet.\nConsectetur adipiscing elit."},
         {1003, L"Lorem ipsum dolor sit amet.\nConsectetur adipiscing elit."}};
-    const TASKDIALOG_BUTTON radio_buttons[] = {
-        {1101, L"Lorem ipsum dolor sit amet."},
-        {1102, L"Lorem ipsum dolor sit amet."},
-        {1103, L"Lorem ipsum dolor sit amet."}};
+    const TASKDIALOG_BUTTON radio_buttons[] = {{1101, L"Lorem ipsum dolor sit amet."},
+        {1102, L"Lorem ipsum dolor sit amet."}, {1103, L"Lorem ipsum dolor sit amet."}};
 
     TASKDIALOGCONFIG config = {};
     config.cbSize = sizeof(config);
@@ -199,7 +196,7 @@ static void show_task_dialog(HWND hwnd)
     config.pfCallback = task_dialog_callback;
     config.cxWidth = 360;
 
-    const HRESULT result = TaskDialogIndirect(&config, nullptr, nullptr, nullptr);
+    const HRESULT result = WinDarkMode::task_dialog_indirect(&config, nullptr, nullptr, nullptr);
     if (FAILED(result))
         MessageBoxW(hwnd, L"Lorem ipsum dolor sit amet.", L"Lorem ipsum dolor sit amet.", MB_OK | MB_ICONERROR);
 }
