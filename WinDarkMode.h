@@ -2278,15 +2278,28 @@ struct TaskDialog
 
         const int heading_height = text_height(instruction, body_width);
         const int heading_row = (std::max)(heading_height, main_icon.handle ? large_icon : 0);
+        const int heading_offset = heading_height < heading_row
+            ? (heading_row - heading_height) / 2 - heading_height / 4 : 0;
         place(main_icon.hwnd, margin, y, large_icon, main_icon.handle ? large_icon : 0);
-        place(instruction.hwnd, body_x, y + (heading_row - heading_height) / 2, body_width, heading_height);
+        place(instruction.hwnd, body_x, (std::max)(0, y + heading_offset), body_width, heading_height);
         if (heading_height)
             y += heading_row + gap;
-        else if (main_icon.handle && !content.value.empty())
+        else if (!content.value.empty())
         {
             TEXTMETRICW metrics{};
             GetTextMetricsW(dc, &metrics);
-            y += (std::max)(0, (large_icon - static_cast<int>(metrics.tmHeight)) / 2);
+            int content_top = main_icon.handle
+                ? (std::max)(0, (large_icon - static_cast<int>(metrics.tmHeight)) / 2) : 0;
+            const HTHEME task_theme = OpenThemeData(hwnd, L"TaskDialog");
+            if (task_theme)
+            {
+                MARGINS margins{};
+                if (SUCCEEDED(GetThemeMargins(task_theme, dc, TDLG_CONTENTPANE, TDLGCPS_STANDALONE,
+                    TMT_CONTENTMARGINS, nullptr, &margins)))
+                    content_top = margins.cyTopHeight;
+                CloseThemeData(task_theme);
+            }
+            y += content_top;
         }
         place_text(content, body_x, body_width, true);
         if (main_icon.handle) y = (std::max)(y, margin + large_icon + gap);
