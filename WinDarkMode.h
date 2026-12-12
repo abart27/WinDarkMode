@@ -2280,8 +2280,16 @@ struct TaskDialog
         const int heading_row = (std::max)(heading_height, main_icon.handle ? large_icon : 0);
         place(main_icon.hwnd, margin, y, large_icon, main_icon.handle ? large_icon : 0);
         place(instruction.hwnd, body_x, y + (heading_row - heading_height) / 2, body_width, heading_height);
-        if (heading_row) y += heading_row + gap;
+        if (heading_height)
+            y += heading_row + gap;
+        else if (main_icon.handle && !content.value.empty())
+        {
+            TEXTMETRICW metrics{};
+            GetTextMetricsW(dc, &metrics);
+            y += (std::max)(0, (large_icon - static_cast<int>(metrics.tmHeight)) / 2);
+        }
         place_text(content, body_x, body_width, true);
+        if (main_icon.handle) y = (std::max)(y, margin + large_icon + gap);
         const bool details_in_footer = has(TDF_EXPAND_FOOTER_AREA);
         if (!details_in_footer) place_text(details, body_x, body_width, expanded);
         if (progress)
@@ -2315,26 +2323,39 @@ struct TaskDialog
 
         controls_top = y + pixels(4);
         y = controls_top + margin;
-        LONG button_width = button_min_width;
+        const auto button_width = [&](size_t index) {
+            return (std::clamp)(static_cast<int>(text_width(buttons[index].label)) + 2 * gap,
+                button_min_width, inner);
+        };
+        int widest_button = button_min_width;
         for (size_t i = command_count; i < buttons.size(); ++i)
-            button_width = (std::max)(button_width, text_width(buttons[i].label) + 2 * gap);
-        button_width = (std::min)(button_width, static_cast<LONG>(inner));
+            widest_button = (std::max)(widest_button, button_width(i));
         int left_width = 0;
         if (expando) left_width = text_width(expando_label()) + small_icon + gap;
         if (verification)
             left_width = (std::max)(left_width, static_cast<int>(text_width(verification_label)) + small_icon + gap);
         left_width = (std::min)(left_width, inner);
-        const bool share_row = left_width && static_cast<int>(left_width + gap + button_width) <= inner;
+        const bool share_row = left_width && left_width + gap + widest_button <= inner;
         const int left_available = share_row ? inner - left_width - gap : inner;
-        const size_t per_row = static_cast<size_t>((left_available + gap) / (button_width + gap));
         const int buttons_y = y;
-        for (size_t row = command_count; row < buttons.size(); row += per_row)
+        for (size_t row = command_count; row < buttons.size();)
         {
-            const size_t count = (std::min)(per_row, buttons.size() - row);
-            int x = width - margin - static_cast<int>(count) * (button_width + gap) + gap;
-            for (size_t i = row; i < row + count; ++i, x += button_width + gap)
-                place(buttons[i].hwnd, x, y, button_width, button_height);
+            size_t row_end = row + 1;
+            int row_width = button_width(row);
+            while (row_end < buttons.size() && row_width + gap + button_width(row_end) <= left_available)
+            {
+                row_width += gap + button_width(row_end);
+                ++row_end;
+            }
+            int x = width - margin - row_width;
+            for (size_t i = row; i < row_end; ++i)
+            {
+                const int item_width = button_width(i);
+                place(buttons[i].hwnd, x, y, item_width, button_height);
+                x += item_width + gap;
+            }
             y += button_height + pixels(4);
+            row = row_end;
         }
         const int buttons_bottom = y;
         y = share_row || buttons.size() == command_count ? buttons_y : y + pixels(4);
