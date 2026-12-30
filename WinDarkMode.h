@@ -274,7 +274,7 @@ using fnSetWindowCompositionAttribute = BOOL(WINAPI *)(HWND hWnd, WINDOWCOMPOSIT
 
 template <typename T> inline T get_proc_address(HMODULE module, LPCSTR name)
 {
-    return std::bit_cast<T>(GetProcAddress(module, name));
+    return module ? std::bit_cast<T>(GetProcAddress(module, name)) : nullptr;
 }
 
 // 1809 17763
@@ -309,6 +309,7 @@ inline Theme theme = Theme::System;
 inline std::unordered_map<HWND, std::vector<HWND>> attached_windows;
 inline std::unordered_set<HWND> pending_separator_repaint;
 inline bool dark_mode_supported = false;
+inline DWORD major_version = 0;
 inline DWORD build_number = 0;
 
 inline void require_initialization_thread()
@@ -324,24 +325,43 @@ template <typename T, typename T1, typename T2> inline constexpr T rva_to_va(T1 
     return reinterpret_cast<T>(reinterpret_cast<ULONG_PTR>(base) + rva);
 }
 
-template <typename T> inline constexpr T data_directory_from_module_base(void *moduleBase, size_t entryID)
+inline const IMAGE_DATA_DIRECTORY *data_directory_from_module_base(
+    void *module_base, size_t entry_id, DWORD *image_size = nullptr)
 {
-    auto dosHdr = reinterpret_cast<PIMAGE_DOS_HEADER>(moduleBase);
-    auto ntHdr = rva_to_va<PIMAGE_NT_HEADERS>(moduleBase, dosHdr->e_lfanew);
-    auto dataDir = ntHdr->OptionalHeader.DataDirectory;
-    return rva_to_va<T>(moduleBase, dataDir[entryID].VirtualAddress);
+    if (!module_base) return nullptr;
+    auto dos_hdr = reinterpret_cast<PIMAGE_DOS_HEADER>(module_base);
+    if (dos_hdr->e_magic != IMAGE_DOS_SIGNATURE || dos_hdr->e_lfanew < static_cast<LONG>(sizeof(IMAGE_DOS_HEADER)))
+        return nullptr;
+
+    auto nt_hdr = rva_to_va<PIMAGE_NT_HEADERS>(module_base, dos_hdr->e_lfanew);
+    if (nt_hdr->Signature != IMAGE_NT_SIGNATURE) return nullptr;
+    if (nt_hdr->OptionalHeader.Magic != IMAGE_NT_OPTIONAL_HDR_MAGIC) return nullptr;
+
+    const size_t required_optional_size =
+        offsetof(IMAGE_OPTIONAL_HEADER, DataDirectory) + (entry_id + 1) * sizeof(IMAGE_DATA_DIRECTORY);
+    if (nt_hdr->FileHeader.SizeOfOptionalHeader < required_optional_size) return nullptr;
+    if (entry_id >= nt_hdr->OptionalHeader.NumberOfRvaAndSizes) return nullptr;
+
+    const auto &data_dir = nt_hdr->OptionalHeader.DataDirectory[entry_id];
+    const DWORD size_of_image = nt_hdr->OptionalHeader.SizeOfImage;
+    if (!data_dir.VirtualAddress || !data_dir.Size || data_dir.VirtualAddress >= size_of_image ||
+        data_dir.Size > size_of_image - data_dir.VirtualAddress)
+        return nullptr;
+
+    if (image_size) *image_size = size_of_image;
+    return &data_dir;
 }
 
-inline bool equal_ignore_case(const char *lhs, const char *rhs)
+inline bool equal_ignore_case(const char *lhs, const char *rhs, size_t max_len)
 {
-    while (*lhs && *rhs)
+    size_t i = 0;
+    while (i < max_len && lhs[i] && rhs[i])
     {
-        if (std::tolower(static_cast<unsigned char>(*lhs)) != std::tolower(static_cast<unsigned char>(*rhs)))
+        if (std::tolower(static_cast<unsigned char>(lhs[i])) != std::tolower(static_cast<unsigned char>(rhs[i])))
             return false;
-        ++lhs;
-        ++rhs;
+        ++i;
     }
-    return *lhs == *rhs;
+    return i < max_len && lhs[i] == rhs[i];
 }
 
 inline bool is_high_contrast()
@@ -357,7 +377,8 @@ inline EffectiveTheme effective_theme(Theme requested_theme = theme)
     if (requested_theme != Theme::System)
         return requested_theme == Theme::Dark ? EffectiveTheme::Dark : EffectiveTheme::Light;
 
-    if (dark_mode_supported && _ShouldAppsUseDarkMode() && !is_high_contrast()) return EffectiveTheme::Dark;
+    if (dark_mode_supported && _ShouldAppsUseDarkMode && _ShouldAppsUseDarkMode() && !is_high_contrast())
+        return EffectiveTheme::Dark;
 
     return EffectiveTheme::Light;
 };
@@ -390,34 +411,55 @@ inline void paint_menu_separator(HWND hwnd)
 
 inline HTHEME WINAPI open_nc_theme_data_thunk(HWND hwnd, LPCWSTR class_list)
 {
-    if (wcscmp(class_list, L"ScrollBar") == 0)
+    if (class_list && wcscmp(class_list, L"ScrollBar") == 0)
     {
         hwnd = nullptr;
         class_list = L"Explorer::ScrollBar";
     }
-    return _OpenNcThemeData(hwnd, class_list);
+    return _OpenNcThemeData ? _OpenNcThemeData(hwnd, class_list) : nullptr;
 }
 
 inline void patch_scrollbar(bool dark)
 {
+    if (dark && !_OpenNcThemeData) return;
+
     HMODULE comctl_mod = LoadLibraryEx(TEXT("comctl32.dll"), nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
     if (!comctl_mod) return;
 
-    PIMAGE_THUNK_DATA addr = nullptr;
-    auto imports =
-        data_directory_from_module_base<PIMAGE_DELAYLOAD_DESCRIPTOR>(comctl_mod, IMAGE_DIRECTORY_ENTRY_DELAY_IMPORT);
-    for (; imports->DllNameRVA; ++imports)
+    DWORD image_size = 0;
+    const auto *data_dir = data_directory_from_module_base(comctl_mod, IMAGE_DIRECTORY_ENTRY_DELAY_IMPORT, &image_size);
+    if (!data_dir || data_dir->Size < sizeof(IMAGE_DELAYLOAD_DESCRIPTOR))
     {
-        if (!equal_ignore_case(rva_to_va<LPCSTR>(comctl_mod, imports->DllNameRVA), "uxtheme.dll")) continue;
+        FreeLibrary(comctl_mod);
+        return;
+    }
 
-        auto impName = rva_to_va<PIMAGE_THUNK_DATA>(comctl_mod, imports->ImportNameTableRVA);
-        auto impAddr = rva_to_va<PIMAGE_THUNK_DATA>(comctl_mod, imports->ImportAddressTableRVA);
-        for (; impName->u1.Ordinal; ++impName, ++impAddr)
+    PIMAGE_THUNK_DATA addr = nullptr;
+    auto imports = rva_to_va<PIMAGE_DELAYLOAD_DESCRIPTOR>(comctl_mod, data_dir->VirtualAddress);
+    const size_t max_descriptors = data_dir->Size / sizeof(IMAGE_DELAYLOAD_DESCRIPTOR);
+    for (size_t i = 0; i < max_descriptors && imports[i].DllNameRVA; ++i)
+    {
+        const auto &desc = imports[i];
+        if (!desc.Attributes.RvaBased || desc.DllNameRVA >= image_size) continue;
+        if (!equal_ignore_case(
+                rva_to_va<LPCSTR>(comctl_mod, desc.DllNameRVA), "uxtheme.dll", image_size - desc.DllNameRVA))
+            continue;
+
+        if (!desc.ImportNameTableRVA || !desc.ImportAddressTableRVA || desc.ImportNameTableRVA >= image_size ||
+            desc.ImportAddressTableRVA >= image_size)
+            break;
+
+        const size_t max_thunks =
+            (std::min)((static_cast<size_t>(image_size) - desc.ImportNameTableRVA) / sizeof(IMAGE_THUNK_DATA),
+                (static_cast<size_t>(image_size) - desc.ImportAddressTableRVA) / sizeof(IMAGE_THUNK_DATA));
+        auto imp_name = rva_to_va<PIMAGE_THUNK_DATA>(comctl_mod, desc.ImportNameTableRVA);
+        auto imp_addr = rva_to_va<PIMAGE_THUNK_DATA>(comctl_mod, desc.ImportAddressTableRVA);
+        for (size_t j = 0; j < max_thunks && imp_name[j].u1.Ordinal; ++j)
         {
-            if (IMAGE_SNAP_BY_ORDINAL(impName->u1.Ordinal) &&
-                IMAGE_ORDINAL(impName->u1.Ordinal) == 49) // OpenNcThemeData
+            if (IMAGE_SNAP_BY_ORDINAL(imp_name[j].u1.Ordinal) &&
+                IMAGE_ORDINAL(imp_name[j].u1.Ordinal) == 49) // OpenNcThemeData
             {
-                addr = impAddr;
+                addr = &imp_addr[j];
                 break;
             }
         }
@@ -436,13 +478,14 @@ inline void patch_scrollbar(bool dark)
         return;
     }
 
-    if (!original_open_nc_theme_data) original_open_nc_theme_data = addr->u1.Function;
-
+    const auto thunk_addr = reinterpret_cast<ULONG_PTR>(&open_nc_theme_data_thunk);
     if (dark)
     {
-        addr->u1.Function = reinterpret_cast<ULONG_PTR>(&open_nc_theme_data_thunk);
+        if (!original_open_nc_theme_data && addr->u1.Function != thunk_addr)
+            original_open_nc_theme_data = addr->u1.Function;
+        addr->u1.Function = thunk_addr;
     }
-    else
+    else if (original_open_nc_theme_data)
     {
         addr->u1.Function = original_open_nc_theme_data;
     }
@@ -798,7 +841,7 @@ struct ListViewThemer
     static void update(HWND lv_hwnd, bool dark)
     {
         HWND hdr_hwnd = ListView_GetHeader(lv_hwnd);
-        _AllowDarkModeForWindow(hdr_hwnd, dark);
+        if (hdr_hwnd) _AllowDarkModeForWindow(hdr_hwnd, dark);
 
         DWORD_PTR old_data = 0;
         if (GetWindowSubclass(lv_hwnd, subclass_proc, 0, &old_data)) delete reinterpret_cast<Context *>(old_data);
@@ -817,13 +860,13 @@ struct ListViewThemer
             // FIXME: Hide focus rectangle because it's white :/ Would be nice to override it instead.
             SendMessage(lv_hwnd, WM_CHANGEUISTATE, MAKELONG(UIS_SET, UISF_HIDEFOCUS), 0);
 
-            SetWindowTheme(hdr_hwnd, L"ItemsView", L"Header");
+            if (hdr_hwnd) SetWindowTheme(hdr_hwnd, L"ItemsView", L"Header");
             SetWindowTheme(lv_hwnd, L"ItemsView", 0);
         }
         else
         {
             RemoveWindowSubclass(lv_hwnd, subclass_proc, 0);
-            SetWindowTheme(hdr_hwnd, nullptr, nullptr);
+            if (hdr_hwnd) SetWindowTheme(hdr_hwnd, nullptr, nullptr);
             SetWindowTheme(lv_hwnd, nullptr, nullptr);
         }
 
@@ -840,7 +883,7 @@ struct ListViewThemer
             CloseThemeData(hTheme);
         }
 
-        if (ctx)
+        if (ctx && hdr_hwnd)
         {
             hTheme = OpenThemeData(hdr_hwnd, L"Header");
             if (hTheme)
@@ -1294,8 +1337,8 @@ inline LRESULT CALLBACK wnd_subclass_proc(HWND hwnd, UINT msg, WPARAM wParam, LP
         const bool theme_changed =
             lParam && (IsWindowUnicode(hwnd) ? lstrcmpiW(reinterpret_cast<LPCWSTR>(lParam), L"ImmersiveColorSet") == 0
                                              : lstrcmpiA(reinterpret_cast<LPCSTR>(lParam), "ImmersiveColorSet") == 0);
-        if (theme_changed) _RefreshImmersiveColorPolicyState();
-        _GetIsImmersiveColorUsingHighContrast(IHCM_REFRESH);
+        if (theme_changed && _RefreshImmersiveColorPolicyState) _RefreshImmersiveColorPolicyState();
+        if (_GetIsImmersiveColorUsingHighContrast) _GetIsImmersiveColorUsingHighContrast(IHCM_REFRESH);
         if (theme_changed)
         {
             const auto dark = is_dark();
@@ -1458,7 +1501,7 @@ inline void update_window_theme(HWND hwnd, bool dark, const std::vector<HWND> &e
     _AllowDarkModeForWindow(hwnd, dark);
     BOOL dark2 = dark;
     DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark2, sizeof(dark2));
-    if (build_number < 18362)
+    if (major_version == 10 && build_number < 18362)
         SetProp(hwnd, TEXT("UseImmersiveDarkModeColors"), reinterpret_cast<HANDLE>(static_cast<INT_PTR>(dark)));
     if (_SetWindowCompositionAttribute)
     {
@@ -1592,9 +1635,12 @@ inline void init(const InitOptions &options = {})
         get_proc_address<fnRtlGetNtVersionNumbers>(GetModuleHandle(TEXT("ntdll.dll")), "RtlGetNtVersionNumbers");
     if (!RtlGetNtVersionNumbers) return;
 
-    DWORD major, minor;
-    RtlGetNtVersionNumbers(&major, &minor, &build_number);
+    DWORD minor = 0;
+    RtlGetNtVersionNumbers(&major_version, &minor, &build_number);
     build_number &= ~0xF0000000;
+
+    // Undocumented dark mode ordinals were introduced in Windows 10 1809 (build 17763).
+    if (major_version < 10 || (major_version == 10 && build_number < 17763)) return;
 
     h_uxtheme = LoadLibraryEx(TEXT("uxtheme.dll"), nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
     if (!h_uxtheme) return;
@@ -1609,7 +1655,7 @@ inline void init(const InitOptions &options = {})
 
     _FlushMenuThemes = get_proc_address<fnFlushMenuThemes>(h_uxtheme, MAKEINTRESOURCEA(136));
 
-    if (build_number < 18362)
+    if (major_version == 10 && build_number < 18362)
         _AllowDarkModeForApp = get_proc_address<fnAllowDarkModeForApp>(h_uxtheme, MAKEINTRESOURCEA(135));
     else
         _SetPreferredAppMode = get_proc_address<fnSetPreferredAppMode>(h_uxtheme, MAKEINTRESOURCEA(135));
@@ -1619,10 +1665,26 @@ inline void init(const InitOptions &options = {})
     _SetWindowCompositionAttribute = get_proc_address<fnSetWindowCompositionAttribute>(
         GetModuleHandle(TEXT("user32.dll")), "SetWindowCompositionAttribute");
 
-    if (_OpenNcThemeData && _RefreshImmersiveColorPolicyState && _ShouldAppsUseDarkMode && _AllowDarkModeForWindow &&
-        (_AllowDarkModeForApp || _SetPreferredAppMode) && _IsDarkModeAllowedForWindow)
+    if (_OpenNcThemeData && _RefreshImmersiveColorPolicyState && _GetIsImmersiveColorUsingHighContrast &&
+        _ShouldAppsUseDarkMode && _AllowDarkModeForWindow && (_AllowDarkModeForApp || _SetPreferredAppMode) &&
+        _IsDarkModeAllowedForWindow)
     {
         dark_mode_supported = true;
+    }
+    else
+    {
+        _OpenNcThemeData = nullptr;
+        _RefreshImmersiveColorPolicyState = nullptr;
+        _GetIsImmersiveColorUsingHighContrast = nullptr;
+        _ShouldAppsUseDarkMode = nullptr;
+        _AllowDarkModeForWindow = nullptr;
+        _AllowDarkModeForApp = nullptr;
+        _SetPreferredAppMode = nullptr;
+        _FlushMenuThemes = nullptr;
+        _IsDarkModeAllowedForWindow = nullptr;
+        _SetWindowCompositionAttribute = nullptr;
+        FreeLibrary(h_uxtheme);
+        h_uxtheme = nullptr;
     }
 
     WinDarkMode::set(theme);
